@@ -30,6 +30,7 @@ code rather than a parallel reimplementation that could drift from it.
 
 import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -38,7 +39,7 @@ import pytest
 _JS_FILE = Path(__file__).resolve().parent.parent / "app" / "static" / "js" / "celestial-viz.js"
 _NODE_MODULES = _JS_FILE.parent.parent.parent.parent / "node_modules"
 
-_NODE_AVAILABLE = subprocess.run(["which", "node"], capture_output=True).returncode == 0
+_NODE_AVAILABLE = shutil.which("node") is not None
 _THREE_AVAILABLE = (_NODE_MODULES / "three").exists()
 
 # (ra_deg, dec_deg, lat_deg, lst_hours) -- spans due-north/due-south, LST=0
@@ -85,7 +86,13 @@ def _extract_lines(start_anchor: str, end_anchor: str, src: str) -> str:
 
 
 def _run_node(js_snippet: str) -> str:
-    result = subprocess.run(["node", "-e", js_snippet], capture_output=True, text=True, timeout=20)
+    result = subprocess.run(
+        ["node", "-e", js_snippet],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+    )
     assert result.returncode == 0, f"node failed: {result.stderr}"
     return result.stdout.strip()
 

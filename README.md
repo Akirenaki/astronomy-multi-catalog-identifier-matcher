@@ -143,7 +143,7 @@ No feature requiring scientific correctness is behind a login wall; search, cros
    pip install -r requirements.txt
 ```
 
-**Running the test suite** (optional, for contributors): `pytest -q` covers the resolver, cache, rate-limiting, and route logic without any extra setup. Two tests exercise the 3D-visualisation JS directly through a real Node process. They require Node to be installed and available on `PATH`; if Node is absent, collection can fail on Windows because the optional detection in those tests is Unix-oriented rather than cross-platform. To include them, install Node and run `npm ci` first (see `package.json` — this is a dev-only dependency, not required to run the app itself).
+**Running the test suite** (optional, for contributors): `pytest -q` covers the resolver, cache, rate-limiting, and route logic without any extra setup. Two tests exercise the 3D-visualisation JS directly through a real Node process. They require Node to be installed and available on `PATH`; when Node is absent, those tests are skipped. To include the 3D test that uses three.js, install Node and run `npm ci` first (see `package.json` — this is a dev-only dependency, not required to run the app itself).
 
 2. **Create a `.env` file** in `app/` (a repo-root `.env` also works for `GEMINI_API_KEY`/`SESSION_SECRET_KEY` specifically, but `app/.env` is the one that reliably works for everything below; see the caveat under `DATABASE_URL`/`USER_SECRET_ENCRYPTION_KEY`):
 
@@ -491,7 +491,7 @@ At each step, gains more certainty about what the user was asking for. "Resolve"
 
     **What happened:** A transport-level failure (connection timeout, DNS failure, connection refused), a bad HTTP status from SIMBAD, or a response body that couldn't be parsed. Crucially, SIMBAD's TAP endpoint was never successfully queried, so nothing was actually checked.
 
-    **Why this is a separate state from UNRESOLVED:** Early versions of this app treated every SIMBAD failure — timeouts included — the same as "no match found," which silently reported network problems as if the object didn't exist. A firewalled or unreachable network (e.g. some school/office networks block `simbad.cds.unistra.fr` outright) would then look identical to a genuinely nonexistent star.
+    **Why this is a separate state from UNRESOLVED:** Early versions of this app treated every SIMBAD failure — timeouts included — the same as "no match found," which silently reported network problems as if the object didn't exist. The app tries the current CDS endpoint first, then the official historical `simbad.u-strasbg.fr` endpoint and the USA `simbad.cfa.harvard.edu` mirror, but if all are unreachable (e.g. some school/office networks block them) that still must not look identical to a genuinely nonexistent star.
 
     `LOOKUP_FAILED` keeps that distinction explicit.
 

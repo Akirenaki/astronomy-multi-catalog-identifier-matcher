@@ -19,6 +19,11 @@ class SimbadLookupError(Exception):
 # ADQL query string, as defense-in-depth alongside the existing quote
 # escaping (TAP's doQuery sync endpoint doesn't offer real bind parameters).
 _ALLOWED_IDENTIFIER_CHARS = re.compile(r"^[A-Za-z0-9 +\-.'\"*]*$")
+_SIMBAD_TAP_ENDPOINTS = (
+    "https://simbad.cds.unistra.fr/simbad/sim-tap/sync",
+    "https://simbad.u-strasbg.fr/simbad/sim-tap/sync",
+    "https://simbad.cfa.harvard.edu/simbad/sim-tap/sync",
+)
 
 
 def normalize_query(query_text: str) -> str:
@@ -66,29 +71,47 @@ async def resolve_identity(query_text: str) -> dict | list[dict] | None:
         "query": query,
     }
 
-    try:
-        # Use separate connect/read timeouts so unreachable hosts fail quickly.
-        timeout = httpx.Timeout(connect=10.0, read=60.0, write=15.0, pool=10.0)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(
-                "https://simbad.cds.unistra.fr/simbad/sim-tap/sync",
-                data=payload,
-                headers={"Accept": "application/json"},
-            )
-            response.raise_for_status()
-            json_data = response.json()
-    except httpx.TimeoutException as exc:
-        # Treat timeouts as lookup failures rather than no-match results.
-        logger.warning("SIMBAD lookup timed out for query_text=%r", normalized)
-        raise SimbadLookupError(f"SIMBAD lookup timed out for {normalized!r}") from exc
-    except httpx.HTTPError as exc:
-        # Treat HTTP failures as lookup failures.
-        logger.warning("SIMBAD lookup failed for query_text=%r", normalized, exc_info=True)
-        raise SimbadLookupError(f"SIMBAD lookup failed for {normalized!r}") from exc
-    except Exception as exc:
-        # Treat parsing problems as lookup failures.
-        logger.warning("SIMBAD lookup failed for query_text=%r", normalized, exc_info=True)
-        raise SimbadLookupError(f"SIMBAD lookup failed for {normalized!r}") from exc
+    last_error: Exception | None = None
+    # Use separate connect/read timeouts so unreachable hosts fail quickly.
+    timeout = httpx.Timeout(connect=10.0, read=60.0, write=15.0, pool=10.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for endpoint in _SIMBAD_TAP_ENDPOINTS:
+            try:
+                response = await client.post(
+                    endpoint,
+                    data=payload,
+                    headers={"Accept": "application/json"},
+                )
+                response.raise_for_status()
+                json_data = response.json()
+                break
+            except httpx.TimeoutException as exc:
+                last_error = exc
+                logger.warning(
+                    "SIMBAD lookup timed out at endpoint=%s for query_text=%r; trying next endpoint",
+                    endpoint,
+                    normalized,
+                )
+            except httpx.HTTPError as exc:
+                last_error = exc
+                logger.warning(
+                    "SIMBAD lookup failed at endpoint=%s for query_text=%r; trying next endpoint",
+                    endpoint,
+                    normalized,
+                )
+            except (TypeError, ValueError) as exc:
+                last_error = exc
+                logger.warning(
+                    "SIMBAD returned an invalid response at endpoint=%s for query_text=%r; "
+                    "trying next endpoint",
+                    endpoint,
+                    normalized,
+                )
+        else:
+            logger.warning("All SIMBAD lookup endpoints failed for query_text=%r", normalized)
+            if last_error is None:
+                raise SimbadLookupError(f"SIMBAD lookup failed for {normalized!r}")
+            raise SimbadLookupError(f"SIMBAD lookup failed for {normalized!r}") from last_error
 
     rows: list[dict[str, Any]] = []
     if isinstance(json_data, dict):

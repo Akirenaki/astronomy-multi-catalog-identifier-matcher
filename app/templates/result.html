@@ -54,9 +54,9 @@
         timeout, connection problem, or an unreadable response &mdash; not because &#8220;{{ object.query_text }}&#8221;
         is a known non-match. This differs from UNRESOLVED, which means SIMBAD was
         reached and genuinely has no record for the query.</p>
-        <p>This is often caused by a network that blocks or can&rsquo;t route to
-        <code>simbad.cds.unistra.fr</code> (school/work networks and some containerized
-        dev environments commonly do this).</p>
+        <p>                This is often caused by a network that blocks or can&rsquo;t route to all official
+        SIMBAD endpoints (school/work networks and some containerized dev environments
+        commonly do this).</p>
       {% endcall %}
       <div class="card">
         <a class="btn btn--primary" href="/search?q={{ object.query_text | urlencode }}">Retry this search</a>

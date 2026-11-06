@@ -6,6 +6,7 @@ re-trigger its module-level code, so a subprocess boundary is required to
 genuinely test import-order-sensitive behaviour.
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,8 @@ def test_database_url_from_app_dotenv_is_honoured(tmp_path):
         "DATABASE_URL=sqlite+aiosqlite:///./from-dotenv.db\n"
     )
 
-    env = {"PATH": subprocess.os.environ.get("PATH", "")}
+    env = os.environ.copy()
+    env.pop("DATABASE_URL", None)
 
     result = subprocess.run(
         [sys.executable, "-c", _CHECK_SCRIPT],

@@ -11,12 +11,14 @@ production code, not a re-implementation that could drift from it.
 """
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 _JS_FILE = Path(__file__).resolve().parent.parent / "app" / "static" / "js" / "celestial-viz.js"
+_NODE_AVAILABLE = shutil.which("node") is not None
 
 
 def _extract_function(name: str) -> str:
@@ -39,13 +41,19 @@ def _extract_function(name: str) -> str:
 
 
 def _run_node(js_snippet: str) -> str:
-    result = subprocess.run(["node", "-e", js_snippet], capture_output=True, text=True, timeout=10)
+    result = subprocess.run(
+        ["node", "-e", js_snippet],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+    )
     assert result.returncode == 0, f"node failed: {result.stderr}"
     return result.stdout.strip()
 
 
 @pytest.mark.skipif(
-    subprocess.run(["which", "node"], capture_output=True).returncode != 0,
+    not _NODE_AVAILABLE,
     reason="node is not available in this environment",
 )
 def test_deg_to_dms_carries_seconds_into_minutes_and_degrees_at_boundary():
@@ -56,7 +64,7 @@ def test_deg_to_dms_carries_seconds_into_minutes_and_degrees_at_boundary():
 
 
 @pytest.mark.skipif(
-    subprocess.run(["which", "node"], capture_output=True).returncode != 0,
+    not _NODE_AVAILABLE,
     reason="node is not available in this environment",
 )
 def test_deg_to_hms_carries_seconds_into_minutes_and_hours_at_boundary():

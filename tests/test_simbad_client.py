@@ -107,14 +107,59 @@ async def test_resolve_identity_raises_lookup_error_on_connect_timeout():
     firewalled or unreachable network as UNRESOLVED. It must now raise SimbadLookupError
     so the resolver can report it as LOOKUP_FAILED instead."""
     client = _fake_client({})
-    client.post.side_effect = httpx.ConnectTimeout(
-        "connect timed out",
-        request=httpx.Request("POST", "https://simbad.cds.unistra.fr/simbad/sim-tap/sync"),
-    )
+    client.post.side_effect = [
+        httpx.ConnectTimeout(
+            "connect timed out",
+            request=httpx.Request(
+                "POST", "https://simbad.cds.unistra.fr/simbad/sim-tap/sync"
+            ),
+        ),
+        httpx.ConnectTimeout(
+            "historical endpoint timed out",
+            request=httpx.Request(
+                "POST", "https://simbad.u-strasbg.fr/simbad/sim-tap/sync"
+            ),
+        ),
+        httpx.ConnectTimeout(
+            "USA mirror timed out",
+            request=httpx.Request(
+                "POST", "https://simbad.cfa.harvard.edu/simbad/sim-tap/sync"
+            ),
+        ),
+    ]
 
     with patch("httpx.AsyncClient", return_value=client):
         with pytest.raises(SimbadLookupError):
             await resolve_identity("51 Peg")
+
+
+@pytest.mark.asyncio
+async def test_resolve_identity_uses_historical_endpoint_after_primary_timeout():
+    """A primary endpoint outage should be retried against the official historical
+    SIMBAD endpoint before the lookup is reported as failed."""
+    payload = _tap_envelope(
+        [["51 Peg", 344.36, 20.77, "Star", "G2V", "HD 217014|51 Peg"]]
+    )
+    client = _fake_client(payload)
+    client.post.side_effect = [
+        httpx.ConnectTimeout(
+            "connect timed out",
+            request=httpx.Request(
+                "POST", "https://simbad.cds.unistra.fr/simbad/sim-tap/sync"
+            ),
+        ),
+        client.post.return_value,
+    ]
+
+    with patch("httpx.AsyncClient", return_value=client):
+        result = await resolve_identity("51 Peg")
+
+    assert isinstance(result, dict)
+    assert result["main_id"] == "51 Peg"
+    assert [call.args[0] for call in client.post.await_args_list] == [
+        "https://simbad.cds.unistra.fr/simbad/sim-tap/sync",
+        "https://simbad.u-strasbg.fr/simbad/sim-tap/sync",
+    ]
 
 
 @pytest.mark.asyncio
@@ -135,6 +180,38 @@ async def test_resolve_identity_raises_lookup_error_on_http_status_error():
     with patch("httpx.AsyncClient", return_value=client):
         with pytest.raises(SimbadLookupError):
             await resolve_identity("51 Peg")
+
+
+@pytest.mark.asyncio
+async def test_resolve_identity_raises_after_all_endpoints_fail():
+    """If every official endpoint fails, preserve the existing lookup-failed contract."""
+    client = _fake_client({})
+    client.post.side_effect = [
+        httpx.ConnectTimeout(
+            "primary timed out",
+            request=httpx.Request(
+                "POST", "https://simbad.cds.unistra.fr/simbad/sim-tap/sync"
+            ),
+        ),
+        httpx.ConnectTimeout(
+            "historical endpoint timed out",
+            request=httpx.Request(
+                "POST", "https://simbad.u-strasbg.fr/simbad/sim-tap/sync"
+            ),
+        ),
+        httpx.ConnectTimeout(
+            "USA mirror timed out",
+            request=httpx.Request(
+                "POST", "https://simbad.cfa.harvard.edu/simbad/sim-tap/sync"
+            ),
+        ),
+    ]
+
+    with patch("httpx.AsyncClient", return_value=client):
+        with pytest.raises(SimbadLookupError):
+            await resolve_identity("51 Peg")
+
+    assert client.post.await_count == 3
 
 
 @pytest.mark.asyncio
