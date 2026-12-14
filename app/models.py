@@ -24,6 +24,8 @@ class ObjectRecord(Base):
     resolution_state: Mapped[str] = mapped_column(String, nullable=False)
     # Tracks whether a partial result came from a lookup failure.
     planets_lookup_failed: Mapped[bool] = mapped_column(default=False, nullable=False)
+    # NULL marks a pre-migration cache row whose planet-list completeness is unknown.
+    planet_list_complete: Mapped[bool | None] = mapped_column(nullable=True)
     ai_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Timestamp for the most recent AI summary.
     ai_summary_generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -82,6 +84,7 @@ class ObjectRecord(Base):
             "spectral_type": self.spectral_type,
             "resolution_state": self.resolution_state,
             "planets_lookup_failed": self.planets_lookup_failed,
+            "planet_list_complete": self.planet_list_complete,
             "ai_summary": self.ai_summary,
             "ai_summary_generated_at": (
                 self.ai_summary_generated_at.isoformat() if self.ai_summary_generated_at else None
@@ -132,8 +135,14 @@ class PlanetRecord(Base):
     planet_radius_earth: Mapped[float | None] = mapped_column(nullable=True)
     discovery_year: Mapped[int | None] = mapped_column(nullable=True)
     discovery_method: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Keep the exact NASA host association auditable after caching the planet.
+    archive_hostname: Mapped[str | None] = mapped_column(String, nullable=True)
 
     object: Mapped[ObjectRecord] = relationship(back_populates="planets")
+
+    __table_args__ = (
+        UniqueConstraint("object_id", "pl_name", name="uq_planet_object_name"),
+    )
 
     def to_dict(self) -> dict:
         """Serialize the planet row for API and template consumers."""
@@ -145,6 +154,7 @@ class PlanetRecord(Base):
             "planet_radius_earth": self.planet_radius_earth,
             "discovery_year": self.discovery_year,
             "discovery_method": self.discovery_method,
+            "archive_hostname": self.archive_hostname,
         }
 
 

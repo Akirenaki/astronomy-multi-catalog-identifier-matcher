@@ -200,9 +200,9 @@ This is what actually happens between a search request and a rendered result; th
 2. **Check the cache** — first an exact match on the normalized query string, then a fallback through the `query_aliases` table (so a different alias for an already-cached object, or the object's own canonical SIMBAD ID, still hits the cache instead of re-querying). A hit here skips everything below and serves immediately.
 3. **[Resolve](#a-what-does-resolve-mean)** identity against SIMBAD via a TAP/ADQL query: canonical name, coordinates, spectral type, and every known alias, in one round trip.
 4. **Expand aliases** (adding stripped catalog-prefix variants) to maximize the next step's hit rate.
-5. **Perform identifier-based cross-matching** by querying the NASA Exoplanet Archive in one or more batched queries (aliases are chunked in groups of 40) to find any known orbiting planets.
-6. **Classify** the result into one of [five explicit states](#b-what-are-the-five-states)—`RESOLVED`, `PARTIAL`, `AMBIGUOUS`, `UNRESOLVED`, `LOOKUP_FAILED`—rather than quietly picking one answer or silently failing. A `PARTIAL` result is further flagged if the "no planets" conclusion is itself unconfirmed (the Exoplanet Archive lookup failed, rather than a genuine zero-match).
-7. **Cache** the result: 14-day TTL for a confirmed result, 1 hour for anything unconfirmed or failed (`UNRESOLVED`/`AMBIGUOUS`/`LOOKUP_FAILED`, or a `PARTIAL` with an unconfirmed planet count), so failures self-heal quickly instead of sitting wrong for two weeks.
+5. **Perform identifier-based cross-matching** by querying every SIMBAD alias in one or more NASA Exoplanet Archive batches (40 aliases per request), aggregating and deduplicating matching planets.
+6. **Classify** the result into one of [five explicit states](#b-what-are-the-five-states)—`RESOLVED`, `PARTIAL`, `AMBIGUOUS`, `UNRESOLVED`, `LOOKUP_FAILED`—and separately track whether the planetary inventory is complete. A positive but incomplete inventory remains `RESOLVED` and is explicitly disclosed.
+7. **Cache** complete successful results for 14 days; incomplete inventories and failed/unresolved lookups expire after 1 hour and cannot replace a previously complete planet list.
 8. **Render** the result page with the scientific data only. AI generation is deliberately *not* part of this synchronous path for the HTML `/search` flow; it only runs when the user explicitly clicks Generate (see III.A/III.B), so a slow Gemini call (observed up to ~42s for a single heavily-catalogued star) never blocks the page it's summarising. **`GET /api/resolve?q=...` behaves the same way**: it deliberately does *not* generate an AI summary inline either, for the same reasons; a Gemini call at this point would be a second, independent call site that bypasses the AI-summary rate limiter and can't forward a personal API key, and a Gemini failure there would otherwise crash the route and roll back an already-successful catalog resolution. Regardless of entry point, a summary for a given object is fetched via the separate, rate-limited `POST /object/{id}/summary` route.
 9. **On a Generate/Regenerate request**, call Gemini using the app's own shared key; if that's specifically rate-limited and the requesting user has a personal key configured, retry once with theirs (see III.A). Whichever key succeeds, persist the result as the one shared `ai_summary` for that object, kept strictly separate from the scientific data so the AI layer can never corrupt or override what the SQL layer already established.
 
@@ -230,6 +230,7 @@ This is the core table of the application. It caches the primary astronomical da
 | **spectral_type** | VARCHAR | Yes | |
 | **resolution_state** | VARCHAR | No | CHECK (`RESOLVED`, `AMBIGUOUS`, `PARTIAL`, `UNRESOLVED`, `LOOKUP_FAILED`) |
 | **planets_lookup_failed** | BOOLEAN | No | Default `False` |
+| **planet_list_complete** | BOOLEAN | Yes | `NULL` means legacy cache data has not been rechecked |
 | **ai_summary** | TEXT | Yes | |
 | **ai_summary_generated_at** | DATETIME | Yes | Set on real (re)generation only, never on a cache hit |
 | **candidates_json** | TEXT | Yes | |
@@ -247,13 +248,14 @@ This is the core table of the application. It caches the primary astronomical da
 - **`otype`**: The astronomical object classification returned by SIMBAD (e.g., Star, High proper-motion Star, White Dwarf).
 - **`spectral_type`**: The spectral classification of the star (e.g., `G5V`), indicating its temperature, luminosity, and evolutionary stage.
 - **`resolution_state`**: The core state engine value of the application. Restricted by a `CHECK` constraint to exactly five mutually exclusive states: `RESOLVED`, `AMBIGUOUS`, `PARTIAL`, `UNRESOLVED`, or `LOOKUP_FAILED`.
-- **`planets_lookup_failed`**: `True` only for a `PARTIAL` row where "no planets" is unconfirmed because the NASA Exoplanet Archive lookup itself failed (timeout/transport error), rather than a genuine, confirmed zero-match. Drives both the shorter 1-hour cache TTL for that case (see `expires_at` below) and an extra caveat shown in the PARTIAL result banner. Always `False` for every other resolution state.
+- **`planets_lookup_failed`**: `True` only for a `PARTIAL` result where no planets were returned and an incomplete NASA lookup prevents confirming that zero. For positive results, `planet_list_complete` is the authoritative completeness flag and drives the warning.
+- **`planet_list_complete`**: Whether every usable SIMBAD alias batch was checked successfully. Incomplete results receive a 1-hour TTL, are not used to generate summaries, and cannot overwrite a previously complete cached inventory. Existing rows remain `NULL` until refreshed and are not served as fresh cache hits.
 - **`ai_summary`**: The plain-language narrative generated by the Gemini API. Stored here safely as a string text layer so it cannot touch or corrupt the scientific coordinate float data.
 - **`ai_summary_generated_at`**: Timestamp of the last real generation (initial Generate or a Regenerate) — never updated on a cache hit. Drives the 5-minute per-object cooldown on regeneration; null until a summary has been generated at least once.
 - **`candidates_json`**: A stringified JSON array utilized when a state is `AMBIGUOUS`. It stores the basic data of multiple potential stellar matches so the UI can render a disambiguation selection list. If SIMBAD matched more than 10 objects, only the first 10 are stored and each carries a `candidates_truncated: true` marker so the UI can say so rather than presenting a silently incomplete list.
 - **`resolved_via_json`**: A stringified JSON audit trail recording exactly how the app navigated from the raw query to the final match (e.g., `User Input -> SIMBAD Alias -> NASA Exoplanet ID`).
 - **`resolved_at`**: The precise timestamp of when the external API lookup was performed and recorded.
-- **`expires_at`**: The calculated cache expiration timestamp. Used by the background logic to enforce the 14-day TTL for successful resolutions, and a shorter 1-hour TTL for `UNRESOLVED`/`AMBIGUOUS`/`LOOKUP_FAILED` rows *and* for a `PARTIAL` row with `planets_lookup_failed=True` — none of those are confident enough conclusions to sit uncorrected for two weeks.
+- **`expires_at`**: The calculated cache expiration timestamp. Successful, complete resolutions use a 14-day TTL; unresolved/ambiguous/failed lookups and incomplete planet inventories use a shorter 1-hour TTL.
 
 ---
 
@@ -295,6 +297,7 @@ Stores structural data for confirmed exoplanets tied to host stars, sourced from
 | **planet_radius_earth** | FLOAT | Yes | |
 | **discovery_year** | INTEGER | Yes | |
 | **discovery_method** | VARCHAR | Yes | |
+| **archive_hostname** | VARCHAR | Yes | Exact NASA Exoplanet Archive host name for provenance |
 
 #### Detailed Column Explanations for `planets`
 
@@ -306,6 +309,9 @@ Stores structural data for confirmed exoplanets tied to host stars, sourced from
 - **`planet_radius_earth`**: The physical size of the exoplanet expressed as a multiple of Earth's radius ($R_\oplus$).
 - **`discovery_year`**: The calendar year the exoplanet's discovery was officially confirmed and published (e.g., `1995`).
 - **`discovery_method`**: The scientific technique utilized by astronomers to detect the planet (e.g., `Radial Velocity`, `Transit`).
+- **`archive_hostname`**: The host name on the NASA Exoplanet Archive row that matched a SIMBAD identifier.
+
+The table enforces `UNIQUE (object_id, pl_name)` so repeated alias matches cannot persist duplicate planets for one object.
 
 ---
 
@@ -444,17 +450,17 @@ At each step, gains more certainty about what the user was asking for. "Resolve"
 
     **What happened:** SIMBAD matched the query unambiguously (one object), and at least one of its aliases matched in the Exoplanet Archive.
 
-    **What the user sees:** Full profile — spectral type, coordinates, orbital elements of its planets, the AI summary, a "resolved via: 51 Peg → 51 Pegasi → HD 217014 → [51 Peg b found]" trail showing the chain of lookups.
+    **What the user sees:** Full profile — spectral type, coordinates, orbital elements of its planets, the AI summary when the NASA inventory is complete, and a "resolved via" trail. If some aliases could not be checked, the app warns that the displayed list may be incomplete and retries soon.
 
     **Example:** User searches `"51 Peg"` → RESOLVED (it's a real star with a real known planet).
 
 - #### **PARTIAL** ✓✗
 
-    **Meaning:** Identity confirmed, but no planets in the catalog.
+    **Meaning:** Identity confirmed, but no matching planets were returned.
 
-    **What happened:** SIMBAD matched unambiguously (one object), but none of its aliases turned up anything in the Exoplanet Archive.
+    **What happened:** SIMBAD matched unambiguously (one object), but no matching alias turned up a planet in the Exoplanet Archive. The result separately indicates whether every alias was checked successfully.
 
-    **What the user sees:** Star's basic data (spectral type, coordinates, object type), but an explicit note: *"No planets were found in the Exoplanet Archive for this object."* (Important: this doesn't mean the star *has no* planets in reality — just that the NASA catalog doesn't list any, which is common for faint/distant/newly-discovered stars.)
+    **What the user sees:** Star's basic data (spectral type, coordinates, object type), and either a confirmed no-match note or a warning that the lookup did not fully complete. A confirmed zero in this catalog does not mean the star has no planets in reality.
 
     **Example:** User searches `"Barnard's Star"` (a real, nearby star) → PARTIAL (it's confirmed real, but the NASA archive hasn't catalogued any orbiting planets for it, though astronomers suspect there might be one).
 

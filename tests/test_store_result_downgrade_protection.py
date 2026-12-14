@@ -46,6 +46,7 @@ def _resolved_result(query_text: str = "51 Peg") -> ResolutionResult:
         spectral_type="G2V",
         aliases=["51 Peg", "HD 217014"],
         resolved_via=[query_text, "51 Peg"],
+        planet_list_complete=True,
     )
 
 
@@ -164,6 +165,7 @@ async def test_equal_or_better_resolution_still_overwrites():
         spectral_type="G5V",  # changed
         aliases=["51 Peg", "HD 217014"],
         resolved_via=["51 Peg", "51 Peg"],
+        planet_list_complete=True,
     )
     second = await cache_mod.store_result(updated, generate_ai_summary=False)
 
@@ -217,6 +219,7 @@ async def test_confirmed_no_planets_survives_a_later_lookup_failure():
         aliases=["Barnard's Star", "HIP 87937"],
         resolved_via=["Barnard's Star", "Barnard's Star"],
         planets_lookup_failed=False,
+        planet_list_complete=True,
     )
     first = await cache_mod.store_result(confirmed, generate_ai_summary=False)
     assert first.planets_lookup_failed is False
@@ -232,6 +235,7 @@ async def test_confirmed_no_planets_survives_a_later_lookup_failure():
         aliases=["Barnard's Star", "HIP 87937"],
         resolved_via=["Barnard's Star", "Barnard's Star"],
         planets_lookup_failed=True,
+        planet_list_complete=False,
     )
     second = await cache_mod.store_result(later_failure, generate_ai_summary=False)
 
@@ -257,6 +261,7 @@ async def test_unconfirmed_partial_is_overwritten_by_confirmed_no_planets():
         aliases=["Barnard's Star", "HIP 87937"],
         resolved_via=["Barnard's Star", "Barnard's Star"],
         planets_lookup_failed=True,
+        planet_list_complete=False,
     )
     first = await cache_mod.store_result(unconfirmed, generate_ai_summary=False)
     assert first.planets_lookup_failed is True
@@ -272,12 +277,81 @@ async def test_unconfirmed_partial_is_overwritten_by_confirmed_no_planets():
         aliases=["Barnard's Star", "HIP 87937"],
         resolved_via=["Barnard's Star", "Barnard's Star"],
         planets_lookup_failed=False,
+        planet_list_complete=True,
     )
     second = await cache_mod.store_result(confirmed, generate_ai_summary=False)
 
     assert second.id == first.id
     assert second.resolution_state == "PARTIAL"
     assert second.planets_lookup_failed is False  # improvement direction still overwrites
+
+
+@pytest.mark.asyncio
+async def test_incomplete_positive_refresh_preserves_complete_planets_and_provenance():
+    complete = _resolved_result()
+    complete.planets = [
+        {
+            "pl_name": "51 Peg b",
+            "pl_letter": "b",
+            "orbital_period_days": 4.23,
+            "archive_hostname": "HD 217014",
+        },
+        {
+            "pl_name": "51 Peg b",
+            "pl_letter": "b",
+            "orbital_period_days": 4.23,
+            "archive_hostname": "51 Peg",
+        },
+    ]
+    first = await cache_mod.store_result(complete, generate_ai_summary=False)
+
+    incomplete = _resolved_result()
+    incomplete.spectral_type = "G5V"
+    incomplete.planet_list_complete = False
+    incomplete.planets = [{"pl_name": "Newly found c", "archive_hostname": "51 Peg"}]
+    second = await cache_mod.store_result(incomplete, generate_ai_summary=False)
+
+    async with SessionLocal() as session:
+        planets = (
+            (await session.execute(select(PlanetRecord).where(PlanetRecord.object_id == second.id)))
+            .scalars()
+            .all()
+        )
+    assert second.spectral_type == "G2V"
+    assert second.planet_list_complete is True
+    assert len(planets) == 1
+    assert planets[0].pl_name == "51 Peg b"
+    assert planets[0].archive_hostname == "HD 217014"
+    assert second.to_dict()["planets"][0]["archive_hostname"] == "HD 217014"
+
+
+@pytest.mark.asyncio
+async def test_legacy_planet_completeness_is_not_served_from_cache():
+    record = await cache_mod.store_result(_resolved_result(), generate_ai_summary=False)
+    async with SessionLocal() as session:
+        stored = await session.get(ObjectRecord, record.id)
+        stored.planet_list_complete = None
+        stored.expires_at = datetime.now(timezone.utc) + timedelta(days=1)
+        await session.commit()
+
+    assert await cache_mod.get_cached("51 Peg") is None
+
+
+@pytest.mark.asyncio
+async def test_incomplete_planet_inventory_cannot_serve_or_generate_summary(monkeypatch):
+    result = _resolved_result()
+    result.planet_list_complete = False
+    result.planets_lookup_failed = True
+    record = await cache_mod.store_result(result, generate_ai_summary=False)
+
+    async def unexpected_summary(*args, **kwargs):
+        raise AssertionError("an incomplete planet list must not be summarized")
+
+    monkeypatch.setattr(cache_mod, "generate_summary", unexpected_summary)
+    assert await cache_mod.get_cached_ai_summary("51 Peg") is None
+    assert await cache_mod.ensure_ai_summary("51 Peg") == "No summary available."
+    assert await cache_mod.regenerate_ai_summary("51 Peg") == "No summary available."
+    assert record.ai_summary is None
 
 
 def _confirmed_no_planets_partial(query_text: str = "51 Peg") -> ResolutionResult:
@@ -292,6 +366,7 @@ def _confirmed_no_planets_partial(query_text: str = "51 Peg") -> ResolutionResul
         aliases=["51 Peg", "HD 217014"],
         planets=[],
         planets_lookup_failed=False,
+        planet_list_complete=True,
         resolved_via=[query_text, "51 Peg"],
     )
 
@@ -326,12 +401,14 @@ def _result_for_state(state: str, *, planets_lookup_failed: bool = False, query_
             query_text=query_text, state="RESOLVED", main_id="F1-02 Star", ra=10.0, dec=20.0,
             otype="Star", spectral_type="G2V", aliases=["F1-02 Star"],
             planets=[{"pl_name": "F1-02 Star b"}], resolved_via=[query_text, "F1-02 Star"],
+            planet_list_complete=True,
         )
     if state == "PARTIAL":
         return ResolutionResult(
             query_text=query_text, state="PARTIAL", main_id="F1-02 Star", ra=10.0, dec=20.0,
             otype="Star", spectral_type="G2V", aliases=["F1-02 Star"], planets=[],
             planets_lookup_failed=planets_lookup_failed, resolved_via=[query_text, "F1-02 Star"],
+            planet_list_complete=not planets_lookup_failed,
         )
     if state == "AMBIGUOUS":
         return ResolutionResult(
@@ -387,7 +464,16 @@ async def test_expiry_is_always_refreshed_to_the_future_for_downgrades_or_flagge
         row.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
         await session.commit()
 
-    is_downgrade = cache_mod._is_downgrade(second_state, second_failed, first_state, first_failed)
+    first_complete = first_state in ("RESOLVED", "PARTIAL") and not first_failed
+    second_complete = second_state in ("RESOLVED", "PARTIAL") and not second_failed
+    is_downgrade = cache_mod._is_downgrade(
+        second_state,
+        second_failed,
+        first_state,
+        first_failed,
+        second_complete if second_state in ("RESOLVED", "PARTIAL") else None,
+        first_complete if first_state in ("RESOLVED", "PARTIAL") else None,
+    )
     second = await cache_mod.store_result(
         _result_for_state(second_state, planets_lookup_failed=second_failed, query_text=query_text),
         generate_ai_summary=False,

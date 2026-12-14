@@ -6,7 +6,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -46,19 +46,23 @@ def _is_downgrade(
     new_planets_lookup_failed: bool,
     previous_state: str,
     previous_planets_lookup_failed: bool,
+    new_planet_list_complete: bool | None,
+    previous_planet_list_complete: bool | None,
 ) -> bool:
     """Whether a fresh resolution is worse than what's already stored.
 
-    Cross-state comparisons use _STATE_QUALITY. Same-state PARTIAL
-    comparisons additionally treat a confirmed "no planets" result
-    (planets_lookup_failed=False) as strictly better than an
-    unconfirmed one (planets_lookup_failed=True), since both share
-    the same _STATE_QUALITY score.
+    Cross-state comparisons use _STATE_QUALITY. Same-state results cannot
+    replace a known-complete planetary inventory with an incomplete or
+    unknown one. PARTIAL results also prefer a confirmed empty lookup over a
+    failed one.
     """
     new_quality = _STATE_QUALITY[new_state]
     previous_quality = _STATE_QUALITY[previous_state]
     if new_quality != previous_quality:
         return new_quality < previous_quality
+    # Retain a known-complete list when a refresh could only verify part of it.
+    if previous_planet_list_complete is True and new_planet_list_complete is not True:
+        return True
     if new_state == "PARTIAL":
         return new_planets_lookup_failed and not previous_planets_lookup_failed
     return False
@@ -68,7 +72,12 @@ _SHORT_CACHE_TTL = timedelta(hours=1)
 _FRESH_CACHE_TTL = timedelta(days=14)
 
 
-def _next_expiry(is_downgrade: bool, state: str, planets_lookup_failed: bool) -> timedelta:
+def _next_expiry(
+    is_downgrade: bool,
+    state: str,
+    planets_lookup_failed: bool,
+    planet_list_complete: bool | None,
+) -> timedelta:
     """Pure helper: how far in the future the *next* expires_at should be set,
     given the outcome of a store_result() call.
 
@@ -85,8 +94,11 @@ def _next_expiry(is_downgrade: bool, state: str, planets_lookup_failed: bool) ->
     session at all. This is a pure refactor of the logic that used to live
     inline in store_result(); no behaviour change.
     """
-    if is_downgrade or state in ("UNRESOLVED", "AMBIGUOUS", "LOOKUP_FAILED") or (
-        state == "PARTIAL" and planets_lookup_failed
+    if (
+        is_downgrade
+        or state in ("UNRESOLVED", "AMBIGUOUS", "LOOKUP_FAILED")
+        or (state in ("RESOLVED", "PARTIAL") and planet_list_complete is not True)
+        or (state == "PARTIAL" and planets_lookup_failed)
     ):
         return _SHORT_CACHE_TTL
     return _FRESH_CACHE_TTL
@@ -108,13 +120,26 @@ async def get_cached(query_text: str) -> ObjectRecord | None:
     # the cache across differently-cased spellings of the same informal name
     # (e.g. "Betelgeuse" vs "betelgeuse").
     key = (normalized_query or query_text).casefold()
+    # Old RESOLVED/PARTIAL rows have unknown completeness; refresh them before
+    # serving them so a legacy partial list is not presented as authoritative.
+    inventory_state_is_known = or_(
+        ObjectRecord.resolution_state.in_(("UNRESOLVED", "AMBIGUOUS", "LOOKUP_FAILED")),
+        and_(
+            ObjectRecord.resolution_state.in_(("RESOLVED", "PARTIAL")),
+            ObjectRecord.planet_list_complete.is_not(None),
+        ),
+    )
     async with SessionLocal() as session:
         eager_opts = (selectinload(ObjectRecord.identifiers), selectinload(ObjectRecord.planets))
 
         result = await session.execute(
             select(ObjectRecord)
             .options(*eager_opts)
-            .where(func.lower(ObjectRecord.query_text) == key, ObjectRecord.expires_at > datetime.now(timezone.utc))
+            .where(
+                func.lower(ObjectRecord.query_text) == key,
+                ObjectRecord.expires_at > datetime.now(timezone.utc),
+                inventory_state_is_known,
+            )
         )
         hit = result.scalar_one_or_none()
         if hit is not None:
@@ -124,7 +149,11 @@ async def get_cached(query_text: str) -> ObjectRecord | None:
             select(ObjectRecord)
             .join(QueryAlias, QueryAlias.object_id == ObjectRecord.id)
             .options(*eager_opts)
-            .where(func.lower(QueryAlias.query_text) == key, ObjectRecord.expires_at > datetime.now(timezone.utc))
+            .where(
+                func.lower(QueryAlias.query_text) == key,
+                ObjectRecord.expires_at > datetime.now(timezone.utc),
+                inventory_state_is_known,
+            )
         )
         return alias_result.scalar_one_or_none()
 
@@ -177,6 +206,7 @@ async def store_result(resolution_result: ResolutionResult, *, generate_ai_summa
         # summary.
         rescued_summary_state: str | None = None
         rescued_summary_planet_names: set[str] | None = None
+        rescued_summary_planet_list_complete: bool | None = None
 
         for stale_row in stale_rows:
             if primary_row is not None:
@@ -251,6 +281,7 @@ async def store_result(resolution_result: ResolutionResult, *, generate_ai_summa
                     primary_row.ai_summary = stale_row.ai_summary
                     primary_row.ai_summary_generated_at = stale_row.ai_summary_generated_at
                     rescued_summary_state = stale_row.resolution_state
+                    rescued_summary_planet_list_complete = stale_row.planet_list_complete
                     stale_planet_names_result = await session.execute(
                         select(PlanetRecord.pl_name).where(PlanetRecord.object_id == stale_row.id)
                     )
@@ -277,6 +308,7 @@ async def store_result(resolution_result: ResolutionResult, *, generate_ai_summa
             spectral_type=resolution_result.spectral_type,
             resolution_state=resolution_result.state,
             planets_lookup_failed=resolution_result.planets_lookup_failed,
+            planet_list_complete=resolution_result.planet_list_complete,
             candidates_json=candidates_json,
             resolved_via_json=resolved_via_json,
             resolved_at=datetime.now(timezone.utc),
@@ -307,6 +339,8 @@ async def store_result(resolution_result: ResolutionResult, *, generate_ai_summa
                 resolution_result.planets_lookup_failed,
                 previous_state,
                 record.planets_lookup_failed,
+                resolution_result.planet_list_complete,
+                record.planet_list_complete,
             )
 
             if is_downgrade:
@@ -343,8 +377,16 @@ async def store_result(resolution_result: ResolutionResult, *, generate_ai_summa
                     if rescued_summary_planet_names is not None
                     else previous_planet_names
                 )
+                baseline_planet_list_complete = (
+                    rescued_summary_planet_list_complete
+                    if rescued_summary_planet_names is not None
+                    else record.planet_list_complete
+                )
                 if record.ai_summary is not None and (
-                    baseline_state != resolution_result.state or baseline_planet_names != new_planet_names
+                    resolution_result.planet_list_complete is not True
+                    or baseline_state != resolution_result.state
+                    or baseline_planet_names != new_planet_names
+                    or baseline_planet_list_complete != resolution_result.planet_list_complete
                 ):
                     record.ai_summary = None
                     record.ai_summary_generated_at = None
@@ -359,7 +401,10 @@ async def store_result(resolution_result: ResolutionResult, *, generate_ai_summa
         # -- the decision logic itself now lives there as a pure,
         # database-independent function.
         record.expires_at = datetime.now(timezone.utc) + _next_expiry(
-            is_downgrade, resolution_result.state, resolution_result.planets_lookup_failed
+            is_downgrade,
+            resolution_result.state,
+            resolution_result.planets_lookup_failed,
+            resolution_result.planet_list_complete,
         )
 
         # Store aliases as identifier rows. Skipped on a downgrade: the
@@ -403,16 +448,27 @@ async def store_result(resolution_result: ResolutionResult, *, generate_ai_summa
                 )
 
             # Store planets when found.
+            seen_planet_names: set[str] = set()
             for planet in resolution_result.planets:
+                planet_name = planet.get("pl_name")
+                if not isinstance(planet_name, str) or not planet_name.strip():
+                    raise ValueError("Cannot persist a NASA planet row without pl_name")
+                dedupe_key = planet_name.strip().casefold()
+                # Defend the persistence boundary too; callers other than
+                # find_planets() must not store duplicates.
+                if dedupe_key in seen_planet_names:
+                    continue
+                seen_planet_names.add(dedupe_key)
                 session.add(
                     PlanetRecord(
                         object_id=record.id,
-                        pl_name=planet.get("pl_name", ""),
+                        pl_name=planet_name,
                         pl_letter=planet.get("pl_letter"),
                         orbital_period_days=planet.get("orbital_period_days"),
                         planet_radius_earth=planet.get("planet_radius_earth"),
                         discovery_year=planet.get("discovery_year"),
                         discovery_method=planet.get("discovery_method"),
+                        archive_hostname=planet.get("archive_hostname"),
                     )
                 )
 
@@ -425,6 +481,8 @@ async def store_result(resolution_result: ResolutionResult, *, generate_ai_summa
             and generate_ai_summary
             and record.ai_summary is None
             and resolution_result.state not in ("UNRESOLVED", "AMBIGUOUS", "LOOKUP_FAILED")
+            # A summary could make an incomplete planetary list sound exhaustive.
+            and resolution_result.planet_list_complete is True
         ):
             summary_payload = {
                 "main_id": resolution_result.main_id,
@@ -509,6 +567,11 @@ async def ensure_ai_summary(
         if record is None:
             raise LookupError(f"No object found for simbad_main_id={simbad_main_id!r}")
 
+        # Do not reuse or generate a narrative that would imply a partial list
+        # describes the complete system.
+        if record.planet_list_complete is not True:
+            return "No summary available."
+
         if record.ai_summary:
             # Reuse a cached summary when present.
             return record.ai_summary
@@ -552,6 +615,9 @@ async def regenerate_ai_summary(
         if record is None:
             raise LookupError(f"No object found for simbad_main_id={simbad_main_id!r}")
 
+        if record.planet_list_complete is not True:
+            return "No summary available."
+
         if record.resolution_state not in ("RESOLVED", "PARTIAL"):
             # Skip summaries for incomplete or failed lookups.
             return "No summary available."
@@ -587,7 +653,10 @@ async def get_cached_ai_summary(simbad_main_id: str) -> str | None:
     """Return a cached AI summary if present."""
     async with SessionLocal() as session:
         result = await session.execute(
-            select(ObjectRecord.ai_summary).where(ObjectRecord.simbad_main_id == simbad_main_id)
+            select(ObjectRecord.ai_summary).where(
+                ObjectRecord.simbad_main_id == simbad_main_id,
+                ObjectRecord.planet_list_complete.is_(True),
+            )
         )
         return result.scalar_one_or_none() or None
 

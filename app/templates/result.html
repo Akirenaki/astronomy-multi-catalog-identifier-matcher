@@ -70,10 +70,9 @@
       {% elif object.resolution_state == 'PARTIAL' %}
         {% call state_banner('PARTIAL', 'Matched, with gaps') %}
           {% if object.planets_lookup_failed %}
-            <p>SIMBAD resolved this object, but the NASA Exoplanet Archive lookup itself failed. This could be due to
-            a timeout, connection problem, or an unreadable response. This is <em>not</em> a confirmed
-            absence of planets, unlike the usual PARTIAL case below; it will be retried automatically
-            within the hour rather than cached for two weeks.</p>
+            <p>SIMBAD resolved this object, but the NASA Exoplanet Archive lookup did not fully complete. This could be due to
+            a timeout, connection problem, an unreadable response, or an identifier that could not be checked. This is
+            <em>not</em> a confirmed absence of planets; it will be retried automatically within the hour.</p>
           {% else %}
             <p>SIMBAD resolved this object, but no matching entry was found in the NASA Exoplanet Archive; either it has no known planets, or the archive doesn&rsquo;t cross-reference this identifier.</p>
           {% endif %}
@@ -97,6 +96,13 @@
             </a>
           </div>
         {% endif %}
+      {% endif %}
+
+      {# A successful alias can return planets even when another batch failed. #}
+      {% if object.resolution_state == 'RESOLVED' and object.planet_list_complete is sameas false %}
+        {% call state_banner('PARTIAL', 'Planet list may be incomplete') %}
+          <p>NASA returned matching planets, but not every SIMBAD identifier could be checked. Additional planets may be missing; this result will be refreshed soon.</p>
+        {% endcall %}
       {% endif %}
 
       <div class="card">
@@ -212,7 +218,7 @@
               <tbody>
                 {% for planet in object.planets %}
                   <tr>
-                    <td class="mono">{{ planet.pl_name }}{% if planet.pl_letter %} <span class="text-tertiary">{{ planet.pl_letter }}</span>{% endif %}</td>
+                    <td class="mono">{{ planet.pl_name }}</td>
                     <td>
                       {% if planet.planet_radius_earth %}
                         <div class="metric-bar">

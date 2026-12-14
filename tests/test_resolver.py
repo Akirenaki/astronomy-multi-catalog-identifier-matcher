@@ -247,3 +247,29 @@ async def test_resolver_does_not_flag_planets_lookup_failed_when_resolved(monkey
 
     assert result.state == "RESOLVED"
     assert result.planets_lookup_failed is False
+    assert result.planet_list_complete is True
+
+
+@pytest.mark.asyncio
+async def test_resolver_marks_positive_results_incomplete_when_a_batch_fails(monkeypatch):
+    async def fake_simbad(query_text: str):
+        return {
+            "main_id": "51 Peg",
+            "ra": 10.0,
+            "dec": 20.0,
+            "otype": "Star",
+            "sp_type": "G2V",
+            "aliases": ["HD 217014"],
+        }
+
+    async def fake_planets(alias_list):
+        return [{"pl_name": "51 Peg b", "pl_letter": "b"}], "51 Peg", True
+
+    monkeypatch.setattr("app.resolver.resolve_identity", fake_simbad)
+    monkeypatch.setattr("app.resolver.find_planets", fake_planets)
+
+    result = await resolve_query("51 Peg")
+
+    assert result.state == "RESOLVED"
+    assert result.planet_list_complete is False
+    assert result.planets_lookup_failed is False

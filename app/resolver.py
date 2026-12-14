@@ -37,8 +37,10 @@ class ResolutionResult:
     matched_alias: str | None = None
     candidates: list[dict[str, Any]] = field(default_factory=list)
     resolved_via: list[str] = field(default_factory=list)
-    # Indicates whether a partial result came from a lookup failure.
+    # True only when a no-planet result could not be fully confirmed.
     planets_lookup_failed: bool = False
+    # None is reserved for states without a resolved host or legacy cache rows.
+    planet_list_complete: bool | None = None
 
 
 EASTER_EGGS: dict[str, dict[str, str]] = {
@@ -147,9 +149,12 @@ async def resolve_query(query_text: str) -> ResolutionResult:
 
     # Query the exoplanet archive only when there is something to check.
     exoplanet_started_at = time.perf_counter()
-    planets, matched_alias, planets_lookup_failed = (
-        await find_planets(match_candidates) if match_candidates else ([], None, False)
+    planets, matched_alias, planet_lookup_incomplete = (
+        await find_planets(match_candidates) if match_candidates else ([], None, True)
     )
+    # Finding a planet and checking the full inventory are separate outcomes:
+    # earlier batch failures can leave a positive result incomplete.
+    planet_list_complete = bool(match_candidates) and not planet_lookup_incomplete
     logger.info(
         "Exoplanet Archive stage: completed in %.3fs (matched_alias=%r)",
         time.perf_counter() - exoplanet_started_at,
@@ -169,6 +174,7 @@ async def resolve_query(query_text: str) -> ResolutionResult:
             aliases=aliases,
             planets=planets,
             matched_alias=matched_alias,
+            planet_list_complete=planet_list_complete,
             resolved_via=[
                 step
                 for step in (normalized_query, simbad_result.get("main_id"), matched_alias)
@@ -188,5 +194,6 @@ async def resolve_query(query_text: str) -> ResolutionResult:
         planets=planets,
         matched_alias=matched_alias,
         resolved_via=[step for step in (normalized_query, simbad_result.get("main_id")) if step],
-        planets_lookup_failed=planets_lookup_failed,
+        planets_lookup_failed=planet_lookup_incomplete,
+        planet_list_complete=planet_list_complete,
     )

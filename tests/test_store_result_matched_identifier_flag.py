@@ -51,6 +51,7 @@ async def test_store_result_flags_matched_identifier_via_stripped_type_prefix():
         planets=[{"pl_name": "51 Peg b", "pl_letter": "b"}],
         matched_alias="51 Peg",
         resolved_via=["HD217014", "* 51 Peg", "51 Peg"],
+        planet_list_complete=True,
     )
 
     record = await store_result(result, generate_ai_summary=False)
@@ -79,6 +80,7 @@ async def test_store_result_matched_flag_still_works_for_unprefixed_alias():
         planets=[{"pl_name": "Tau Cet e", "pl_letter": "e"}],
         matched_alias="Tau Cet",
         resolved_via=["Tau Ceti", "Tau Cet"],
+        planet_list_complete=True,
     )
 
     record = await store_result(result, generate_ai_summary=False)

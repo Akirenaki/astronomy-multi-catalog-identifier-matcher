@@ -26,6 +26,7 @@ chunk instead.
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import httpx
 
 from app.catalogs.exoplanet_archive import find_planets
 
@@ -52,8 +53,8 @@ async def test_find_planets_parses_realistic_bare_array_response():
         {
             "pl_name": "51 Peg b",
             "pl_letter": "b",
-            "pl_orbper": 4.230785,
-            "pl_rade": 1.9,
+            "pl_orbper": 4.2307966,
+            "pl_rade": 14.1,
             "disc_year": 1995,
             "discoverymethod": "Radial Velocity",
             "hostname": "HD 217014",
@@ -65,8 +66,11 @@ async def test_find_planets_parses_realistic_bare_array_response():
     assert matched_alias == "HD 217014"
     assert len(planets) == 1
     assert planets[0]["pl_name"] == "51 Peg b"
-    assert planets[0]["orbital_period_days"] == 4.230785
+    assert planets[0]["orbital_period_days"] == 4.2307966
+    assert planets[0]["planet_radius_earth"] == 14.1
     assert planets[0]["discovery_year"] == 1995
+    assert planets[0]["discovery_method"] == "Radial Velocity"
+    assert planets[0]["archive_hostname"] == "HD 217014"
     assert lookup_failed is False
 
 
@@ -151,7 +155,7 @@ async def test_find_planets_reports_lookup_failed_when_a_chunk_errors_out():
     client = AsyncMock()
     client.__aenter__.return_value = client
     client.__aexit__.return_value = False
-    client.post = AsyncMock(side_effect=Exception("connection reset"))
+    client.post = AsyncMock(side_effect=httpx.ConnectError("connection reset"))
 
     with patch("httpx.AsyncClient", return_value=client):
         planets, matched_alias, lookup_failed = await find_planets(["HD 217014"])
@@ -162,16 +166,14 @@ async def test_find_planets_reports_lookup_failed_when_a_chunk_errors_out():
 
 
 @pytest.mark.asyncio
-async def test_find_planets_lookup_failed_is_false_when_a_later_chunk_finds_a_match():
-    """If an earlier chunk fails but a later chunk still finds a genuine match, that's
-    a confirmed positive -- lookup_failed must be False, since the "no planets"
-    caveat doesn't apply when planets *were* found."""
+async def test_find_planets_reports_incomplete_when_a_later_chunk_finds_a_match():
+    """A positive from a later batch must not hide an earlier failed batch."""
     from app.catalogs import exoplanet_archive as module
 
     failing_client = AsyncMock()
     failing_client.__aenter__.return_value = failing_client
     failing_client.__aexit__.return_value = False
-    failing_client.post = AsyncMock(side_effect=Exception("timeout"))
+    failing_client.post = AsyncMock(side_effect=httpx.ReadTimeout("timeout"))
 
     succeeding_payload = [{"pl_name": "Test b", "pl_letter": "b", "hostname": "Second Chunk Alias 0"}]
     succeeding_client = _fake_client(succeeding_payload)
@@ -184,7 +186,7 @@ async def test_find_planets_lookup_failed_is_false_when_a_later_chunk_finds_a_ma
 
     assert matched_alias == "Second Chunk Alias 0"
     assert len(planets) == 1
-    assert lookup_failed is False
+    assert lookup_failed is True
 
 
 @pytest.mark.asyncio
@@ -199,7 +201,7 @@ async def test_find_planets_skips_structurally_hostile_alias():
 
     assert planets == []
     assert matched_alias is None
-    assert lookup_failed is False  # skipped, not a lookup failure
+    assert lookup_failed is True  # a skipped alias makes the inventory incomplete
 
     sent_query = client.post.await_args.kwargs["data"]["query"]
     assert "51 Peg" in sent_query
@@ -212,8 +214,120 @@ async def test_find_planets_allows_legitimate_aliases_with_special_chars():
     in the app (e.g. TYC/GJ-style identifiers with hyphens)."""
     client = _fake_client([])
     with patch("httpx.AsyncClient", return_value=client):
-        await find_planets(["GJ 667 C", "TYC 1949-2020-1", "Barnard's Star"])
+        await find_planets(
+            [
+                "GJ 667 C",
+                "TYC 1949-2020-1",
+                "Barnard's Star",
+                "GEN# +1.00010180",
+                "WDS J05552+0724Aa,Ab",
+                "[B10] 2380",
+            ]
+        )
 
     sent_query = client.post.await_args.kwargs["data"]["query"]
     assert "GJ 667 C" in sent_query
     assert "TYC 1949-2020-1" in sent_query
+    assert "GEN# +1.00010180" in sent_query
+    assert "WDS J05552+0724Aa,Ab" in sent_query
+    assert "[B10] 2380" in sent_query
+
+
+@pytest.mark.asyncio
+async def test_find_planets_normalizes_repeated_hostname_whitespace():
+    """SIMBAD can return repeated internal spaces where NASA stores one space."""
+    client = _fake_client(
+        [
+            {
+                "pl_name": "HD 10180 c",
+                "pl_letter": "c",
+                "hostname": "HD 10180",
+            }
+        ]
+    )
+    with patch("httpx.AsyncClient", return_value=client):
+        planets, matched_alias, lookup_failed = await find_planets(["HD  10180"])
+
+    sent_query = client.post.await_args.kwargs["data"]["query"]
+    assert "'HD 10180'" in sent_query
+    assert matched_alias == "HD  10180"
+    assert [planet["pl_name"] for planet in planets] == ["HD 10180 c"]
+    assert lookup_failed is False
+
+
+@pytest.mark.asyncio
+async def test_find_planets_collects_rows_from_multiple_matching_aliases():
+    client = _fake_client(
+        [
+            {"pl_name": "System b", "pl_letter": "b", "hostname": "Alias One"},
+            {"pl_name": "System c", "pl_letter": "c", "hostname": "Alias Two"},
+        ]
+    )
+    with patch("httpx.AsyncClient", return_value=client):
+        planets, matched_alias, lookup_failed = await find_planets(["Alias One", "Alias Two"])
+
+    assert [planet["pl_name"] for planet in planets] == ["System b", "System c"]
+    assert matched_alias == "Alias One"
+    assert lookup_failed is False
+
+
+@pytest.mark.asyncio
+async def test_find_planets_collects_rows_from_later_batches():
+    from app.catalogs import exoplanet_archive as module
+
+    first_client = _fake_client(
+        [{"pl_name": "System b", "pl_letter": "b", "hostname": "Alias 0"}]
+    )
+    second_client = _fake_client(
+        [{"pl_name": "System c", "pl_letter": "c", "hostname": "Later Alias"}]
+    )
+    clients = iter([first_client, second_client])
+    aliases = [f"Alias {i}" for i in range(module._BATCH_SIZE)] + ["Later Alias"]
+
+    with patch("httpx.AsyncClient", side_effect=lambda *a, **k: next(clients)):
+        planets, matched_alias, lookup_failed = await find_planets(aliases)
+
+    assert [planet["pl_name"] for planet in planets] == ["System b", "System c"]
+    assert matched_alias == "Alias 0"
+    assert lookup_failed is False
+    assert first_client.post.await_count == 1
+    assert second_client.post.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_find_planets_deduplicates_repeated_planet_rows():
+    client = _fake_client(
+        [
+            {"pl_name": "System b", "pl_letter": "b", "hostname": "Alias One"},
+            {"pl_name": "System b", "pl_letter": "b", "hostname": "Alias Two"},
+        ]
+    )
+    with patch("httpx.AsyncClient", return_value=client):
+        planets, _, lookup_failed = await find_planets(["Alias One", "Alias Two"])
+
+    assert [planet["pl_name"] for planet in planets] == ["System b"]
+    assert lookup_failed is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"error": "service unavailable"}, ["not a row"]])
+async def test_find_planets_treats_unexpected_json_shapes_as_incomplete(body):
+    with patch("httpx.AsyncClient", return_value=_fake_client(body)):
+        planets, matched_alias, lookup_failed = await find_planets(["Alias"])
+
+    assert planets == []
+    assert matched_alias is None
+    assert lookup_failed is True
+
+
+@pytest.mark.asyncio
+async def test_find_planets_does_not_match_companion_hostname():
+    client = _fake_client(
+        [{"pl_name": "55 Cnc B b", "pl_letter": "b", "hostname": "55 Cnc B"}]
+    )
+    with patch("httpx.AsyncClient", return_value=client):
+        planets, matched_alias, lookup_failed = await find_planets(["55 Cnc"])
+
+    assert planets == []
+    assert matched_alias is None
+    assert lookup_failed is False

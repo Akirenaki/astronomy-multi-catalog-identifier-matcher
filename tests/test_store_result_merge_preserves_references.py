@@ -42,6 +42,7 @@ def _resolution_result() -> ResolutionResult:
         dec=20.77,
         otype="Star",
         spectral_type="G2V",
+        planet_list_complete=True,
     )
 
 
@@ -64,6 +65,8 @@ async def _make_colliding_rows() -> tuple[int, int]:
             simbad_main_id="51 Peg",
             query_text="51 Pegasi (old alias)",
             resolution_state="RESOLVED",
+            # Summary preservation in this test requires a known-complete source row.
+            planet_list_complete=True,
             expires_at=now + timedelta(days=14),
         )
         session.add_all([query_text_row, main_id_row])
