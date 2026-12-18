@@ -68,6 +68,9 @@ def test_search_renders_generate_button_without_calling_gemini(monkeypatch):
     assert 'id="ai-summary-panel"' in response.text
     assert 'id="generate-summary-btn"' in response.text
     assert 'data-simbad-id="* alf Ori"' in response.text
+    assert "SIMBAD uses these names and catalog designations for the same astronomical object." in response.text
+    assert "NASA hostname match" in response.text
+    assert "No match" in response.text
     # ...the loading placeholder must be hidden until the button is clicked...
     assert 'class="ai-summary-loading ai-summary-content" style="display:none;"' in response.text
     # ...and no Regenerate control should exist yet, since there's no summary at all.

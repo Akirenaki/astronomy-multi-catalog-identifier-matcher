@@ -172,12 +172,17 @@
               <h3 class="mb-0">Identifiers</h3>
               <span class="section__count">{{ object.identifiers|length }}</span>
             </div>
+            <p class="identifier-explanation">
+              SIMBAD uses these names and catalog designations for the same astronomical object.
+              The final column shows whether that exact name was a direct hostname match in the NASA Exoplanet Archive.
+              A blank match does not mean the identifier is incorrect.
+            </p>
             <table class="data-table">
               <thead>
                 <tr>
                   <th>Catalog</th>
                   <th>Identifier</th>
-                  <th>In Exoplanet Archive</th>
+                  <th>NASA hostname match</th>
                 </tr>
               </thead>
               <tbody>
@@ -185,7 +190,15 @@
                   <tr>
                     <td class="mono text-secondary">{{ ident.catalog }}</td>
                     <td class="mono">{{ ident.identifier }}</td>
-                    <td><span class="badge-dot {{ 'badge-dot--yes' if ident.matched_exoplanet_archive else 'badge-dot--no' }}"></span></td>
+                    <td>
+                      {% if ident.matched_exoplanet_archive %}
+                        <span class="archive-match archive-match--yes">Match</span>
+                      {% elif object.planets_lookup_failed or object.planet_list_complete is sameas false %}
+                        <span class="archive-match archive-match--unchecked">Unchecked</span>
+                      {% else %}
+                        <span class="archive-match archive-match--no">No match</span>
+                      {% endif %}
+                    </td>
                   </tr>
                 {% endfor %}
               </tbody>
