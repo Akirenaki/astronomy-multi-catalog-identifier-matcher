@@ -1,21 +1,25 @@
 """FastAPI routes, startup wiring, and template rendering."""
 
+import asyncio
+import contextlib
+import csv
 import json
 import logging
 import os
+import re
 import secrets
-import asyncio
-import contextlib
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from io import BytesIO, StringIO
 from pathlib import Path
 from markupsafe import Markup
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from openpyxl import Workbook
 from sqlalchemy import text
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -256,6 +260,135 @@ async def object_profile(
     template = env.get_template("result.html")
     html = template.render(request=request, object=obj, current_user=current_user, favorited=favorited)
     return HTMLResponse(content=html)
+
+
+def _identifier_export_rows(obj) -> tuple[list[str], list[list[object]]]:
+    """Return identifier columns and rows using the same match status as the page."""
+    headers = ["Catalog", "Identifier", "NASA hostname match"]
+    rows = []
+    for ident in obj.identifiers:
+        if ident.matched_exoplanet_archive:
+            match_status = "Match"
+        elif obj.planets_lookup_failed or obj.planet_list_complete is False:
+            match_status = "Unchecked"
+        else:
+            match_status = "No match"
+        rows.append([ident.catalog, ident.identifier, match_status])
+    return headers, rows
+
+
+def _planet_export_rows(obj) -> tuple[list[str], list[list[object]]]:
+    """Return the planetary-system columns and rows shown on the page."""
+    headers = ["Planet", "Radius (Earths)", "Period (days)", "Discovered", "Method", "Archive hostname"]
+    rows = [
+        [
+            planet.pl_name,
+            planet.planet_radius_earth,
+            planet.orbital_period_days,
+            planet.discovery_year,
+            planet.discovery_method,
+            planet.archive_hostname,
+        ]
+        for planet in obj.planets
+    ]
+    return headers, rows
+
+
+def _append_spreadsheet_rows(sheet, headers: list[str], rows: list[list[object]]) -> None:
+    """Write strings as literal cells so catalog values cannot become formulas."""
+    for row in [headers, *rows]:
+        sheet.append(row)
+        for cell in sheet[sheet.max_row]:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
+
+
+def _build_object_workbook(obj, section: str) -> bytes:
+    """Build an XLSX workbook for one data section or the complete object record."""
+    workbook = Workbook()
+    if section == "all":
+        metadata = workbook.active
+        metadata.title = "Object"
+        metadata_rows = [
+            ["SIMBAD identifier", obj.simbad_main_id],
+            ["Search query", obj.query_text],
+            ["Right ascension (degrees)", obj.ra_deg],
+            ["Declination (degrees)", obj.dec_deg],
+            ["Object type", obj.otype],
+            ["Spectral type", obj.spectral_type],
+            ["Resolution state", obj.resolution_state],
+            ["Planet lookup failed", obj.planets_lookup_failed],
+            ["Planet list complete", obj.planet_list_complete],
+            ["Resolved via", " -> ".join(obj.resolved_via)],
+            ["AI-generated summary", obj.ai_summary],
+            ["Resolved at (UTC)", obj.resolved_at.isoformat() if obj.resolved_at else None],
+        ]
+        _append_spreadsheet_rows(metadata, ["Field", "Value"], metadata_rows)
+        sections = ("identifiers", "planets")
+    else:
+        sections = (section,)
+        workbook.remove(workbook.active)
+
+    for data_section in sections:
+        if data_section == "identifiers":
+            headers, rows = _identifier_export_rows(obj)
+            title = "Identifiers"
+        else:
+            headers, rows = _planet_export_rows(obj)
+            title = "Planetary System"
+        sheet = workbook.create_sheet(title)
+        _append_spreadsheet_rows(sheet, headers, rows)
+
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+def _build_object_csv(obj, section: str) -> str:
+    """Build a spreadsheet-safe CSV for a single object data section."""
+    headers, rows = (
+        _identifier_export_rows(obj)
+        if section == "identifiers"
+        else _planet_export_rows(obj)
+    )
+    output = StringIO(newline="")
+    writer = csv.writer(output)
+    for row in [headers, *rows]:
+        safe_row = [
+            "'" + value
+            if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@"))
+            else value
+            for value in row
+        ]
+        writer.writerow(safe_row)
+    return output.getvalue()
+
+
+@app.get("/object/{simbad_main_id}/download/{section}.{file_type}")
+async def download_object_data(simbad_main_id: str, section: str, file_type: str) -> Response:
+    """Download one object data section or a complete multi-sheet workbook."""
+    if section not in {"identifiers", "planets", "all"}:
+        raise HTTPException(status_code=404, detail="Download section not found")
+    if file_type not in {"csv", "xlsx"} or (section == "all" and file_type != "xlsx"):
+        raise HTTPException(status_code=404, detail="Download format not found")
+
+    obj = await get_object_by_simbad_id(simbad_main_id)
+    if obj is None:
+        raise HTTPException(status_code=404, detail="Object not found")
+
+    filename_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", obj.simbad_main_id or "object").strip("._")
+    filename_stem = filename_stem or "object"
+    if file_type == "csv":
+        content = _build_object_csv(obj, section).encode("utf-8-sig")
+        media_type = "text/csv; charset=utf-8"
+    else:
+        content = _build_object_workbook(obj, section)
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename_stem}-{section}.{file_type}"'},
+    )
 
 
 def _gemini_error_response(exc: GeminiGenerationError) -> JSONResponse:

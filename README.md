@@ -131,6 +131,7 @@ No feature requiring scientific correctness is behind a login wall; search, cros
 - **No personal summary snapshot or personal API key.** You always see the current shared summary as-is; there's nothing to configure a fallback key against without an account to store it on.
 - **Rate limiting still applies**, tracked by an anonymous session cookie rather than a user ID — so it resets if you clear cookies, but also can't be raised by adding your own key, since that requires an account.
 - **`/history` is global** either way (see FAQ E) — recently resolved objects aren't tied to who searched for them.
+- **Exporting catalog data.** Result pages let anyone download identifiers or planetary-system data as CSV or Excel, or download the complete object record as a multi-sheet Excel workbook.
 
 ### C. Running it yourself
 

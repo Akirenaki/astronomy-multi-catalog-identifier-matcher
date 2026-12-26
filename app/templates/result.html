@@ -124,21 +124,24 @@
             {% endif %}
           </div>
           {% if object.simbad_main_id %}
-            {% if current_user %}
-              {% if favorited %}
-                <form action="/object/{{ object.simbad_main_id | urlencode }}/unfavorite" method="post">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
-                  <button type="submit" class="favorite-btn favorite-btn--active">★ Saved &mdash; remove</button>
-                </form>
+            <div class="object-header__actions">
+              <a class="btn btn--sm" href="/object/{{ object.simbad_main_id | urlencode }}/download/all.xlsx">Download full record (.xlsx)</a>
+              {% if current_user %}
+                {% if favorited %}
+                  <form action="/object/{{ object.simbad_main_id | urlencode }}/unfavorite" method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+                    <button type="submit" class="favorite-btn favorite-btn--active">★ Saved &mdash; remove</button>
+                  </form>
+                {% else %}
+                  <form action="/object/{{ object.simbad_main_id | urlencode }}/favorite" method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+                    <button type="submit" class="favorite-btn">☆ Save this object</button>
+                  </form>
+                {% endif %}
               {% else %}
-                <form action="/object/{{ object.simbad_main_id | urlencode }}/favorite" method="post">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
-                  <button type="submit" class="favorite-btn">☆ Save this object</button>
-                </form>
+                <a class="favorite-btn" href="/login?next=/object/{{ object.simbad_main_id | urlencode }}">☆ Log in to save</a>
               {% endif %}
-            {% else %}
-              <a class="favorite-btn" href="/login?next=/object/{{ object.simbad_main_id | urlencode }}">☆ Log in to save</a>
-            {% endif %}
+            </div>
           {% endif %}
         </div>
 
@@ -170,7 +173,16 @@
           <div class="section">
             <div class="section__header">
               <h3 class="mb-0">Identifiers</h3>
-              <span class="section__count">{{ object.identifiers|length }}</span>
+              <div class="section__tools">
+                <span class="section__count">{{ object.identifiers|length }}</span>
+                <details class="download-menu">
+                  <summary class="btn btn--sm">Download <span aria-hidden="true">▾</span></summary>
+                  <div class="download-menu__options">
+                    <a href="/object/{{ object.simbad_main_id | urlencode }}/download/identifiers.xlsx">Excel (.xlsx)</a>
+                    <a href="/object/{{ object.simbad_main_id | urlencode }}/download/identifiers.csv">CSV (.csv)</a>
+                  </div>
+                </details>
+              </div>
             </div>
             <p class="identifier-explanation">
               SIMBAD uses these names and catalog designations for the same astronomical object.
@@ -216,7 +228,16 @@
           <div class="section">
             <div class="section__header">
               <h3 class="mb-0">Planetary system</h3>
-              <span class="section__count">{{ object.planets|length }}</span>
+              <div class="section__tools">
+                <span class="section__count">{{ object.planets|length }}</span>
+                <details class="download-menu">
+                  <summary class="btn btn--sm">Download <span aria-hidden="true">▾</span></summary>
+                  <div class="download-menu__options">
+                    <a href="/object/{{ object.simbad_main_id | urlencode }}/download/planets.xlsx">Excel (.xlsx)</a>
+                    <a href="/object/{{ object.simbad_main_id | urlencode }}/download/planets.csv">CSV (.csv)</a>
+                  </div>
+                </details>
+              </div>
             </div>
             <table class="data-table">
               <thead>
