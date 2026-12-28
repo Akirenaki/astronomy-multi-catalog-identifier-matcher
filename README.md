@@ -2,6 +2,18 @@
 
 ![Taraka Sutra](branding/taraka-sutra-banner.png)
 
+## **CS50x Project Details**
+
+- Name:
+  - Legal Name: Raden Bagus Narendra Tsaqiif Aryasuta Maldini
+  - Preferred Name: Renee Astraea
+- Project Title: Taraka Sutra: Astronomy Multi Catalogue Identifier Matcher
+- Date Recorded: Saturday, November 7, 2026, 5:23:59 AM Western Indonesian Time (GMT + 7)
+- City: Yogyakarta, Indonesia
+- GitHub Username: [Akirenaki](https://github.com/Akirenaki/)
+- EdX Username: [Renee-astraea](https://profile.edx.org/u/Renee-astraea)
+- Video URL: https://youtu.be/Oq-6B99iBo0
+
 ## **Table of Contents**
 
 1. [Short Description](#i-short-description)
